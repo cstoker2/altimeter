@@ -35,9 +35,9 @@ int brakeServoPosition = 1500;  //start middle
 Servo latchServo;               // dual deploy latch
 int latchServoPosition = 2000;  //start open
 
-Encoder myEnc(6, 7);   //rotary encoder
-bool switchClick = 0;  // store encoder switch state
-long oldPosition = -999;             // for encoder
+Encoder myEnc(6, 7);      //rotary encoder
+bool switchClick = 0;     // store encoder switch state
+long oldPosition = -999;  // for encoder
 
 Adafruit_ICM20649 icm;  // accelerometer
 Adafruit_BMP3XX bmp;    // barometric sensor
@@ -89,7 +89,7 @@ float triggered_alt = 0;  // alt trigger occurred in m
 float current_alt = 0;    // live reading of alt
 float deltaT = 0.1;       // time step, initial set small to avoid divide by zero
 
-#define loopms 20     // how many milliseconds per measurement loop 20ms = 50hz 10ms = 100hZ 15ms = 66hz
+#define loopms 10     // how many milliseconds per measurement loop 20ms = 50hz 10ms = 100hZ 15ms = 66hz
 #define serialms 200  // milliseconds per serial print loop
 #define menums 250    // milliseconds permenu loop
 #define lcdms 1000    // milliseconds per lcd re-draw
@@ -378,7 +378,7 @@ void setup() {
   sprintf(rocketLog, "FN%05dlog.txt", FLIGHT_NUM);  // setup logfile name
 
   if (SD.exists("/latchopen.txt")) { LATCH_OPEN = read3File(SD, "/latchopen.txt"); }
-  if (SD.exists("/latchclose.txt")) { LATCH_CLOSE = read3File(SD, "/latchcshut.txt"); }
+  if (SD.exists("/latchshut.txt")) { LATCH_CLOSE = read3File(SD, "/latchcshut.txt"); }
   if (SD.exists("/brakeopen.txt")) { BRAKE_OPEN = read3File(SD, "/brakeopen.txt"); }
   if (SD.exists("/brakeshut.txt")) { BRAKE_CLOSE = read3File(SD, "/brakeshut.txt"); }
 
@@ -406,9 +406,11 @@ void setup() {
     if (SERIAL_DEBUG) Serial.println("ICM20649 Found!");
     tft.println("ACCEL ok");
   }
+
+  icm.setAccelDLPF();
   icm.setAccelRange(ICM20649_ACCEL_RANGE_30_G);
   icm.setGyroRange(ICM20649_GYRO_RANGE_500_DPS);
-  //  icm.setAccelRateDivisor(4095);
+  icm.setAccelRateDivisor(4);
   uint16_t accel_divisor = icm.getAccelRateDivisor();
   float accel_rate = 1125 / (1.0 + accel_divisor);
 
@@ -417,7 +419,7 @@ void setup() {
   Serial.print("Accelerometer data rate (Hz) is approximately: ");
   Serial.println(accel_rate);
 
-  //  icm.setGyroRateDivisor(255);
+    icm.setGyroRateDivisor(4);
   uint8_t gyro_divisor = icm.getGyroRateDivisor();
   float gyro_rate = 1100 / (1.0 + gyro_divisor);
 
@@ -426,8 +428,8 @@ void setup() {
   Serial.print("Gyro data rate (Hz) is approximately: ");
   Serial.println(gyro_rate);
 
-  icm.setAccelDLPF();
 
+  //icm.enableAccelDLPF(true, 3);
 
   if (!bmp.begin_I2C()) {  // hardware I2C mode, can pass in address & alt Wire
     if (SERIAL_DEBUG) Serial.println("Could not find a valid BMP3 sensor, check wiring!");
@@ -436,13 +438,15 @@ void setup() {
       ;
   }
   // Set up oversampling and filter initialization
-  bmp.setTemperatureOversampling(BMP3_OVERSAMPLING_8X);
-  bmp.setPressureOversampling(BMP3_OVERSAMPLING_4X);
+  bmp.setTemperatureOversampling(BMP3_NO_OVERSAMPLING);
+  bmp.setPressureOversampling(BMP3_OVERSAMPLING_2X);
   bmp.setIIRFilterCoeff(BMP3_IIR_FILTER_COEFF_3);
   bmp.setOutputDataRate(BMP3_ODR_50_HZ);
 
   if (SERIAL_DEBUG) Serial.println("BMP390 Found!");
   tft.println("BMP ok");
+
+  Wire.setClock(400000);
 
   FastLED.addLeds<WS2812, DATA_PIN>(leds, NUM_LEDS);  // GRB ordering is assumed
   leds[0] = CRGB::Red;
@@ -508,22 +512,20 @@ void loop() {
   brakeServo.write(brakeServoPosition);
   latchServo.write(latchServoPosition);
 
-  if (millis() - lastloop > loopms) {  // Main loop every 15ms
+  if (millis() - lastloop > loopms) {  // Main loop every 20ms
     currentTime = millis();
     deltaT = (currentTime - lastloop) / 1000.0;  // Convert to seconds
     lastloop = currentTime;
 
-    bmp.performReading();
-    icm.getEvent(&accel, &gyro, &temp);
-
-    current_alt = bmp.readAltitude(HPA);
-    altRA.addValue(current_alt);  // Store actual altitude
+    icm.getEvent(&accel, &gyro, &temp);   //read accel
+    current_alt = bmp.readAltitude(HPA);  //read pressure
+    altRA.addValue(current_alt);          // Store actual altitude
 
     // Calculate rate
     if (altRA.getCount() >= SAMPLE_WINDOW) {                   // calculate once 20samples stored
       float newest = altRA.getAverageLast(SAMPLE_WINDOW / 2);  // Average of newest half
       float older = altRA.getAverageLast(SAMPLE_WINDOW);       // Average of all SAMPLE_WINDOW readings
-      rate = (newest - older) / deltaT;  // rate of change between the averages
+      rate = (newest - older) / deltaT;                        // rate of change between the averages
     }
 
     // test for flight states:
@@ -633,7 +635,8 @@ void loop() {
       tft.setCursor(0, 1 * PIXELPERLINE, 4);
       tft.print("h: ");
       tft.print(dif_alt * M2FEET);
-      tft.print(" s");tft.println(round(millis()/1000),0);  // display without decimals
+      tft.print(" s");
+      tft.println(round(millis() / 1000), 0);  // display without decimals
       //Max
       tft.setCursor(0, 2 * PIXELPERLINE, 4);
       tft.print("Max: ");
