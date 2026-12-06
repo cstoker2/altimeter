@@ -17,124 +17,45 @@ int fwVersionNumber = 03;  //firmware version
 #include "RunningAverage.h"  // running average library: calculates average and max / min easily
 #include <Battery.h>
 #include <TaskScheduler.h>
-
-// needed for SD card to work, pins card is wired to SPI1
-int sck = 10;   //
-int miso = 12;  //
-int mosi = 11;  //
-int cs = 15;    //
-bool SDinit;
-
-#define LATCH_SERVO_PIN 2
-#define BRAKE_SERVO_PIN 3
-#define SWITCH_PIN 8       //encoder button switch
-#define DATA_PIN 22        // rgb led
-#define BATT_SENSE_PIN 26  // voltage divider resistors: (10.41 + 6.55) / 6.55 = 2.589 ratio
+#include "header.h"
 
 Servo brakeServo;               // brakes
-int brakeServoPosition = 1500;  //start middle
 Servo latchServo;               // dual deploy latch
-int latchServoPosition = 2000;  //start open
 
-Encoder myEnc(6, 7);   //rotary encoder
-bool switchClick = 0;  // store encoder switch state
-long oldPosition = -999;             // for encoder
+Encoder myEnc(6, 7);      //rotary encoder
 
 Adafruit_ICM20649 icm;  // accelerometer
 Adafruit_BMP3XX bmp;    // barometric sensor
 
-#define NUM_LEDS 1  // led
 CRGB leds[NUM_LEDS];
 
 TFT_eSPI tft = TFT_eSPI();  // lcd library instance
-#define TFT_GREY 0x5AEB     // New colour grey
-#define PIXELPERLINE 24     //line height on lcd for font 4
 
-int FLIGHT_NUM;           // number of flights or boots of the arduino
-#define SERIAL_DEBUG 0    // print serial monitor data  toggle
-#define M2FEET 3.28084    // meter to feet conversion factor
-#define DM2FEET 0.328084  // decimeter to feet conversion factor
-#define FEET2M 0.3048     // foot to meter conversion factor
-#define FEET2DM 3.048     // feet to decimeter conversion factor
-
-float TARGET_ALT_M = 200;  // trigger height in m
-
-#define LAUNCH_THRESHOLD_MpS 10.0  // Launch detection threshold in meters/second
-#define SAMPLE_WINDOW 20           // Number of samples to check for rate calculation
-#define DRIFT_THRESHOLD_M 0.00635  // 0.25 inches in meters - threshold for resetting gnd_alt
-#define APOGEE_THRESHOLD_M 20.0    // when max is this different from diff_alt, apogee happened. in M
-
-// servo position variables
-int LATCH_OPEN = 1000;   // open
-int LATCH_CLOSE = 2000;  // shut
-int BRAKE_OPEN = 1220;   // full brake
-int BRAKE_CLOSE = 1925;  // brakes off
-
-int HPA = 1017;  // https://weather.us/observations/new-mexico/pressure-qnh/20230920-1700z.html#obs-detail-723650
-                 // 1019 typical ABQ value 1017 gave good agreement with competition altimeter.
-
-char numString[5];    // short string for loggin fn
-char battString[8];   // short battery "7.55v" string
-char rocketLog[20];   // numbered rocket log file path name
-char dataString[75];  // holds SD logging string
-char buffer[10000];
-
-int i = 0;                  //ram buffer length indicator
 RunningAverage altRA(500);  // store 500 measurments (25 seconds of data at 20hz sample rate) in a runningAverage buffer
 
-float ini_alt = 0;        // initial averaged alt
-float dif_alt = 0;        // altitude difference from initial in m
-float gnd_alt = 0;        // percieved ground level altitude in m
-float prevMax_alt = 0;    // previous max alt value for apogee detect method 2
-float triggered_alt = 0;  // alt trigger occurred in m
-float current_alt = 0;    // live reading of alt
-float deltaT = 0.1;       // time step, initial set small to avoid divide by zero
-
-#define loopms 20     // how many milliseconds per measurement loop 20ms = 50hz 10ms = 100hZ 15ms = 66hz
-#define serialms 200  // milliseconds per serial print loop
-#define menums 250    // milliseconds permenu loop
-#define lcdms 1000    // milliseconds per lcd re-draw
-
-unsigned long lastloop = millis();    // loop timer
-unsigned long serialLoop = millis();  // longer serial output loop
-unsigned long menuLoop = millis();    // menu update loop
-unsigned long lcdLoop = millis();     // lcd display update loop
-
-unsigned long apogeeTime = millis();  // time when apogee happened
-unsigned long deployTime = 0;         // dual deploy time ms
-unsigned long currentTime;
-unsigned long maxInflectTime;  // time max stopped increading
-
-
-bool launch_detected = false;   // New flag for launch detection
-bool apogee1_detected = false;  // apogee method 1 has occured
-bool apogee2_detected = false;  // apogee method 2has occured
-bool maxInflected = false;      // max has stopped increasing
-
-float rate = 0.0;
-
-int deployDelay = 4900;  //4.9sec
-int menuState = 0;
-int prevMenuState = 0;
-int knobInc = 0;
-bool lcdUpdate = 1;
-
-//pinMode(BATT_SENSE_PIN, INPUT);
 Battery battery(6000, 8400, BATT_SENSE_PIN, 12);  //2s lipo on 12bit adc
 
 //core0
-void readRadioCB();
+void mainTaskCB();
+void readSensorsCB();
+void writeOutputsCB();
 
 Scheduler tasks0;
 
 Task mainTask(15, TASK_FOREVER, &mainTaskCB, &tasks0);
+Task readSensors(0, TASK_FOREVER, &readSensorsCB, &tasks0);
+Task writeOutputs(15, TASK_FOREVER, &writeOutputsCB, &tasks0);
 
 //core1
+void writeSDdataCB();
+void displayCB();
+void menuCB();
 
 Scheduler tasks1;
 
-Task readSensors(0, TASK_FOREVER, &readSensorsCB, &tasks1);
-
+Task menu(250, TASK_FOREVER, &menuCB, &tasks1);
+Task display(1000, TASK_FOREVER, &displayCB, &tasks1);
+Task writeSDdata(0, TASK_FOREVER, &writeSDdataCB, &tasks1);
 
 //logging function to append data to the end of the file
 void appendFile(SDClass &fs, const char *path, const char *message) {
@@ -454,7 +375,7 @@ void setup() {
   bmp.setTemperatureOversampling(BMP3_OVERSAMPLING_8X);
   bmp.setPressureOversampling(BMP3_OVERSAMPLING_4X);
   bmp.setIIRFilterCoeff(BMP3_IIR_FILTER_COEFF_3);
-  bmp.setOutputDataRate(BMP3_ODR_50_HZ); //options BMP3_ODR_200_HZ  BMP3_ODR_100_HZ   BMP3_ODR_50_HZ 
+  bmp.setOutputDataRate(BMP3_ODR_50_HZ);  //options BMP3_ODR_200_HZ  BMP3_ODR_100_HZ   BMP3_ODR_50_HZ
 
   if (SERIAL_DEBUG) Serial.println("BMP390 Found!");
   tft.println("BMP ok");
@@ -511,574 +432,576 @@ void setup() {
   appendFile(SD, rocketLog, "FN, seconds, altitude(ft), rate(m/s), ground level (ft), max(ft), brakesvo, latchsvo, launch, apogee1, apogee2, X, Y, Z(m/s^2), battery(mV)\n");
 }
 
-void setup1(){
+void setup1() {
   delay(1);
 }
 
-void loop() {
-  //  /* Get a new normalized sensor event */
-  sensors_event_t accel;
-  sensors_event_t gyro;
-  sensors_event_t temp;
+void displayCB() {
+  tft.setCursor(5, 0, 4);
+  tft.setTextColor(TFT_BLUE, TFT_BLACK);  //blue is actual red
+  //topline
+  tft.print("V");
+  tft.print(fwVersionNumber);
+  tft.print("FN");
+  tft.print(FLIGHT_NUM);
+  tft.print(" ");
+  dtostrf((battery.voltage() / 1000.0), 2, 2, battString);
+  tft.println(battString);
+  tft.print("v");
+  tft.setTextColor(TFT_WHITE, TFT_BLACK);
+  //Alt
+  tft.setCursor(0, 1 * PIXELPERLINE, 4);
+  tft.print("h: ");
+  tft.print(dif_alt * M2FEET);
+  tft.print(" s");
+  tft.println(round(millis() / 1000), 0);  // display without decimals
+  //Max
+  tft.setCursor(0, 2 * PIXELPERLINE, 4);
+  tft.print("Max: ");
+  tft.print((altRA.getMax() - gnd_alt) * M2FEET);
+}
 
-  leds[0] = CRGB::Green;
-  FastLED.show();
+void menuCB() {
+  // MENU
 
-  brakeServo.write(brakeServoPosition);
-  latchServo.write(latchServoPosition);
 
-  if (millis() - lastloop > loopms) {  // Main loop every 15ms
-    currentTime = millis();
-    deltaT = (currentTime - lastloop) / 1000.0;  // Convert to seconds
-    lastloop = currentTime;
+  long newPosition = myEnc.read();
+  if (newPosition != oldPosition) {
+    if (oldPosition < newPosition) knobInc = 1;
+    if (oldPosition > newPosition) knobInc = -1;
+    oldPosition = newPosition;
+  } else {
+    knobInc = 0;
+  }
+  switchClick = !digitalRead(SWITCH_PIN);  // read switch presses 1=press, 0 = no press
 
-    bmp.performReading();
-    icm.getEvent(&accel, &gyro, &temp);
 
-    current_alt = bmp.readAltitude(HPA);
-    altRA.addValue(current_alt);  // Store actual altitude
 
-    // Calculate rate
-    if (altRA.getCount() >= SAMPLE_WINDOW) {                   // calculate once 20samples stored
-      float newest = altRA.getAverageLast(SAMPLE_WINDOW / 2);  // Average of newest half
-      float older = altRA.getAverageLast(SAMPLE_WINDOW);       // Average of all SAMPLE_WINDOW readings
-      rate = (newest - older) / deltaT;  // rate of change between the averages
+
+  if (lcdUpdate && (menuState < 99)) {  // refresh main menu display
+    //Target
+    tft.setCursor(0, 3 * PIXELPERLINE, 4);
+    tft.print("Target: ");
+    tft.println((int)round(TARGET_ALT_M * M2FEET));
+    //HPA
+    tft.setCursor(0, 4 * PIXELPERLINE, 4);
+    tft.print("HPA: ");
+    tft.println(HPA);
+    //Chute
+    tft.setCursor(0, 5 * PIXELPERLINE, 4);
+    tft.print("Deploy: ");
+    tft.println(deployDelay);
+    //Chute
+    tft.setCursor(0, 6 * PIXELPERLINE, 4);
+    tft.print("LA12: ");
+    tft.print(apogee1_detected);
+    tft.print(apogee2_detected);
+    tft.println(launch_detected);
+
+    //BrakeStatus
+    tft.setCursor(0, 7 * PIXELPERLINE, 4);
+    tft.print("Brakes: ");
+    if (brakeServoPosition == BRAKE_OPEN) {
+      tft.print("OPEN");
+    } else if (brakeServoPosition == BRAKE_CLOSE) {
+      tft.print("SHUT");
+    } else {
+      tft.print(map(brakeServoPosition, BRAKE_CLOSE, BRAKE_OPEN, 0, 100));
+      tft.print("%");
+    }
+    //LatchStatus
+    tft.setCursor(0, 8 * PIXELPERLINE, 4);
+    tft.print("Latch: ");
+    if (latchServoPosition == LATCH_OPEN) {
+      tft.print("OPEN ");
+    } else if (latchServoPosition == LATCH_CLOSE) {
+      tft.print("CLOSE");
+    } else {
+      tft.print(map(latchServoPosition, LATCH_OPEN, LATCH_CLOSE, 0, 100));
+      tft.print("%");
     }
 
-    // test for flight states:
-    // no launch
-    if (!launch_detected) {  //hasn't launched, keep updating Ground level
-      // Check if we need to correct for drift
-      dif_alt = current_alt - gnd_alt;
-      if (abs(dif_alt) > DRIFT_THRESHOLD_M) {
-        gnd_alt = altRA.getAverage();  // Reset groundlevel  using running average
-        // i think this is redundant, but leaving for double check...
-        //dif_alt = current_alt - gnd_alt;  // reset current height to gnd so it doesn't jummp as gnd changed.
-      }
+    tft.setCursor(0, 9 * PIXELPERLINE, 4);
+    tft.print("   EDIT   ");
 
-      if (rate > LAUNCH_THRESHOLD_MpS) {  // moving up at > 10m/s
-        launch_detected = true;
-
-        if (SERIAL_DEBUG) {
-          Serial.println("Launch detected!");
-          Serial.print("Launch velocity: ");
-          Serial.print(rate);
-          Serial.println(" m/s");
-        }
-      }
-    } else {                            // launched! update altitude
-      dif_alt = current_alt - gnd_alt;  // setting dif_alt each loop
-    }
-
-    if (launch_detected && !(apogee1_detected || apogee2_detected)) {  // flying up, neither apogee
-      //method 1 average compare:
-      if ((altRA.getMax() - altRA.getAverageLast(6)) > APOGEE_THRESHOLD_M) {  // if max is 20 more then average of last 0.2 sec, apogee happened
-        apogee1_detected = true;
-        apogeeTime = millis();
-      }
-
-      //method 2 max inflection:
-      if (prevMax_alt > altRA.getMax() && !maxInflected) {  //check if max is not increasing..
-        maxInflectTime = millis();
-        maxInflected = true;
-      }
-      if (prevMax_alt <= altRA.getMax()) {
-        prevMax_alt = altRA.getMax();  // record max alt
-        maxInflected = false;
-      }
-      if (maxInflected && (millis() - maxInflectTime > 330)) {  //if it was not inxreasing for 1/3 sec then apogee...
-        apogee2_detected = true;
-        apogeeTime = millis();
-      }
-    }
-
-    if (apogee1_detected || apogee2_detected) {   // has turned around
-      if (millis() - apogeeTime > deployDelay) {  //deploy delay is in ms of a sec so 10000 ms = 10 s
-        latchServoPosition = LATCH_OPEN;
-      }
-    }
-
-    //LOGGING
-
-    //fill datastring with logging data:
-    //FlightNum, seconds, altitude(ft), rate(m/s), ground level (ft), max(ft), brakesrvo, latchsrvo, launch, apogee1, apogee2, X, Y, Z(m/s^2), batt(mV)
-    sprintf(dataString, "FN%d,%4.3f,%4.2f,%4.2f,%4.2f,%4.2f,%d,%d,%d,%d,%d,%4.1f,%4.1f,%4.1f,%d\n",
-            FLIGHT_NUM, currentTime * .001, dif_alt * M2FEET, rate, gnd_alt * M2FEET, (altRA.getMax() - ini_alt) * M2FEET,
-            brakeServoPosition, latchServoPosition, launch_detected, apogee1_detected, apogee2_detected,
-            (float)accel.acceleration.x, (float)accel.acceleration.y, (float)accel.acceleration.z, battery.voltage());
-
-    // fill buffer
-    if (i <= 9000) {
-      i += sprintf(buffer + i, dataString);
-    }
-
-    //write out buffer to card
-    if (i > 9000) {
-      appendFile(SD, rocketLog, buffer);
-      i = 0;
-    }
+    tft.setCursor(0, 10 * PIXELPERLINE, 4);
+    tft.print("   DONE   ");
   }
 
-  // MENU
-  if (millis() - menuLoop > menums) {
-    menuLoop = millis();
+  if (lcdUpdate && (menuState > 99)) {  // refresh main menu display
+    //Target
+    tft.setCursor(0, 3 * PIXELPERLINE, 4);
+    tft.print("Target: ");
+    tft.println((int)round(TARGET_ALT_M * M2FEET));
+    //HPA
+    tft.setCursor(0, 4 * PIXELPERLINE, 4);
+    tft.print("HPA: ");
+    tft.println(HPA);
+    //Chute
+    tft.setCursor(0, 5 * PIXELPERLINE, 4);
+    tft.print("Deploy: ");
+    tft.println(deployDelay);
+    //BrakeEndpoints
+    tft.setCursor(0, 6 * PIXELPERLINE, 4);
+    tft.print("BrkMin:");
+    tft.println(BRAKE_CLOSE);
+    tft.setCursor(0, 7 * PIXELPERLINE, 4);
+    tft.print("BrkMax:");
+    tft.println(BRAKE_OPEN);
+    //LatchEndpoints
+    tft.setCursor(0, 8 * PIXELPERLINE, 4);
+    tft.print("LtchMin:");
+    tft.println(LATCH_OPEN);
+    tft.setCursor(0, 9 * PIXELPERLINE, 4);
+    tft.print("LtchMax:");
+    tft.println(LATCH_CLOSE);
+    tft.setCursor(0, 10 * PIXELPERLINE, 4);
+    tft.print("   SAVE   ");
+  }
 
-    long newPosition = myEnc.read();
-    if (newPosition != oldPosition) {
-      if (oldPosition < newPosition) knobInc = 1;
-      if (oldPosition > newPosition) knobInc = -1;
-      oldPosition = newPosition;
-    } else {
-      knobInc = 0;
-    }
-    switchClick = !digitalRead(SWITCH_PIN);  // read switch presses 1=press, 0 = no press
+  switch (menuState) {
+    case 0:                             // main, no hilite
+      if (switchClick) menuState = 20;  // jump to highlite w/ click
+      break;
 
+    case 10:  // wraparound to end of main
+      menuState = 50;
+      break;
 
-    if (millis() - lcdLoop > lcdms) {
-      lcdLoop = millis();
-      tft.setCursor(5, 0, 4);
-      tft.setTextColor(TFT_BLUE, TFT_BLACK);  //blue is actual red
-      //topline
-      tft.print("V");
-      tft.print(fwVersionNumber);
-      tft.print("FN");
-      tft.print(FLIGHT_NUM);
-      tft.print(" ");
-      dtostrf((battery.voltage() / 1000.0), 2, 2, battString);
-      tft.println(battString);
-      tft.print("v");
-      tft.setTextColor(TFT_WHITE, TFT_BLACK);
-      //Alt
-      tft.setCursor(0, 1 * PIXELPERLINE, 4);
-      tft.print("h: ");
-      tft.print(dif_alt * M2FEET);
-      tft.print(" s");tft.println(round(millis()/1000),0);  // display without decimals
-      //Max
-      tft.setCursor(0, 2 * PIXELPERLINE, 4);
-      tft.print("Max: ");
-      tft.print((altRA.getMax() - gnd_alt) * M2FEET);
-    }
-
-    if (lcdUpdate && (menuState < 99)) {  // refresh main menu display
-      //Target
-      tft.setCursor(0, 3 * PIXELPERLINE, 4);
-      tft.print("Target: ");
-      tft.println((int)round(TARGET_ALT_M * M2FEET));
-      //HPA
-      tft.setCursor(0, 4 * PIXELPERLINE, 4);
-      tft.print("HPA: ");
-      tft.println(HPA);
-      //Chute
-      tft.setCursor(0, 5 * PIXELPERLINE, 4);
-      tft.print("Deploy: ");
-      tft.println(deployDelay);
-      //Chute
-      tft.setCursor(0, 6 * PIXELPERLINE, 4);
-      tft.print("LA12: ");
-      tft.print(apogee1_detected);
-      tft.print(apogee2_detected);
-      tft.println(launch_detected);
-
-      //BrakeStatus
+    case 20:  //Brake Operate
       tft.setCursor(0, 7 * PIXELPERLINE, 4);
+      tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
       tft.print("Brakes: ");
+      tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
       if (brakeServoPosition == BRAKE_OPEN) {
         tft.print("OPEN");
       } else if (brakeServoPosition == BRAKE_CLOSE) {
         tft.print("SHUT");
       } else {
-        tft.print(map(brakeServoPosition, BRAKE_CLOSE, BRAKE_OPEN, 0, 100));
+        tft.print(map(brakeServoPosition, 1220, 1925, 0, 100));
         tft.print("%");
       }
-      //LatchStatus
+      if (switchClick) menuState = menuState + 5;
+      menuState = menuState + 10 * knobInc;
+      break;
+    case 25:
+      tft.setCursor(0, 7 * PIXELPERLINE, 4);
+      tft.print("Brakes: ");
+      tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
+      if (brakeServoPosition == BRAKE_OPEN) {
+        tft.print("OPEN ");
+      } else if (brakeServoPosition == BRAKE_CLOSE) {
+        tft.print("SHUT");
+      } else {
+        tft.print(map(brakeServoPosition, 1220, 1925, 0, 100));
+        tft.print("%");
+      }
+      tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
+
+      if (knobInc) {
+        switch (knobInc) {
+          case 1:
+            brakeServoPosition = BRAKE_OPEN;
+            break;
+          case -1:
+            brakeServoPosition = BRAKE_CLOSE;
+            break;
+        }
+      }
+      if (switchClick) menuState = menuState - 5;
+      break;
+
+    case 30:  //Latch Operate
+      tft.setCursor(0, 8 * PIXELPERLINE, 4);
+      tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
+      tft.print("Latch: ");
+      tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
+      if (latchServoPosition == LATCH_OPEN) {
+        tft.print("OPEN");
+      } else if (latchServoPosition == LATCH_CLOSE) {
+        tft.print("CLOSE");
+      } else {
+        tft.print(map(latchServoPosition, 2000, 1000, 0, 100));
+        tft.print("%");
+      }
+      if (switchClick) menuState = menuState + 5;
+      menuState = menuState + 10 * knobInc;
+      break;
+    case 35:
       tft.setCursor(0, 8 * PIXELPERLINE, 4);
       tft.print("Latch: ");
+      tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
       if (latchServoPosition == LATCH_OPEN) {
         tft.print("OPEN ");
       } else if (latchServoPosition == LATCH_CLOSE) {
         tft.print("CLOSE");
       } else {
-        tft.print(map(latchServoPosition, LATCH_OPEN, LATCH_CLOSE, 0, 100));
+        tft.print(map(latchServoPosition, 2000, 1000, 0, 100));
         tft.print("%");
       }
+      tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
+      if (knobInc) {
+        switch (knobInc) {
+          case 1:
+            latchServoPosition = LATCH_CLOSE;
+            break;
+          case -1:
+            latchServoPosition = LATCH_OPEN;
+            break;
+        }
+      }
+      if (switchClick) menuState = menuState - 5;
+      break;
 
+    case 40:  //EDIT
       tft.setCursor(0, 9 * PIXELPERLINE, 4);
+      tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
       tft.print("   EDIT   ");
+      tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
+      menuState = menuState + 10 * knobInc;
+      if (switchClick) menuState = 110;  //Click to edit
+      break;
 
+    case 50:  //DONE
       tft.setCursor(0, 10 * PIXELPERLINE, 4);
+      tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
       tft.print("   DONE   ");
-    }
+      tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
+      menuState = menuState + 10 * knobInc;
+      if (switchClick) menuState = 0;  //Click to go unhilited main
+      break;
 
-    if (lcdUpdate && (menuState > 99)) {  // refresh main menu display
-      //Target
+    case 60:  // wraparound to top of main
+      menuState = 20;
+      break;
+
+    case 100:  // wraparound to end of edit
+      menuState = 180;
+      break;
+
+    case 110:                                  // Target
+      tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
       tft.setCursor(0, 3 * PIXELPERLINE, 4);
       tft.print("Target: ");
+      tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
       tft.println((int)round(TARGET_ALT_M * M2FEET));
-      //HPA
+      if (switchClick) menuState = menuState + 5;
+      menuState = menuState + 10 * knobInc;
+      break;
+    case 115:
+      tft.setCursor(0, 3 * PIXELPERLINE, 4);
+      tft.print("Target: ");
+      tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
+      tft.println((int)round(TARGET_ALT_M * M2FEET));
+      tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
+      if (switchClick) menuState = menuState - 5;
+      TARGET_ALT_M = TARGET_ALT_M + (knobInc * FEET2M);  //increment by foot
+      break;
+
+    case 120:                                  // HPA
+      tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
       tft.setCursor(0, 4 * PIXELPERLINE, 4);
       tft.print("HPA: ");
+      tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
       tft.println(HPA);
-      //Chute
+      if (switchClick) menuState = menuState + 5;
+      menuState = menuState + 10 * knobInc;
+      break;
+    case 125:
+      tft.setCursor(0, 4 * PIXELPERLINE, 4);
+      tft.print("HPA: ");
+      tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
+      tft.println(HPA);
+      tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
+      if (switchClick) menuState = menuState - 5;
+      HPA = HPA + knobInc;
+      break;
+
+    case 130:  //deploy
+      tft.setCursor(0, 5 * PIXELPERLINE, 4);
+      tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
+      tft.print("Deploy: ");
+      tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
+      tft.println(deployDelay);
+      if (switchClick) menuState = menuState + 5;
+      menuState = menuState + 10 * knobInc;
+      break;
+    case 135:
       tft.setCursor(0, 5 * PIXELPERLINE, 4);
       tft.print("Deploy: ");
+      tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
       tft.println(deployDelay);
-      //BrakeEndpoints
+      tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
+      if (switchClick) menuState = menuState - 5;
+      deployDelay = deployDelay + 100 * knobInc;
+      break;
+
+    case 140:  //brakeMin
+      tft.setCursor(0, 6 * PIXELPERLINE, 4);
+      tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
+      tft.print("BrkMin:");
+      tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
+      tft.println(BRAKE_CLOSE);
+      if (switchClick) menuState = menuState + 5;
+      menuState = menuState + 10 * knobInc;
+      break;
+    case 145:
       tft.setCursor(0, 6 * PIXELPERLINE, 4);
       tft.print("BrkMin:");
+      tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
       tft.println(BRAKE_CLOSE);
+      tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
+      if (switchClick) menuState = menuState - 5;
+      BRAKE_CLOSE = BRAKE_CLOSE + 5 * knobInc;
+      brakeServoPosition = BRAKE_CLOSE;
+      break;
+
+    case 150:  //brakeMax
+      tft.setCursor(0, 7 * PIXELPERLINE, 4);
+      tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
+      tft.print("BrkMax:");
+      tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
+      tft.println(BRAKE_OPEN);
+      if (switchClick) menuState = menuState + 5;
+      menuState = menuState + 10 * knobInc;
+      break;
+    case 155:
       tft.setCursor(0, 7 * PIXELPERLINE, 4);
       tft.print("BrkMax:");
+      tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
       tft.println(BRAKE_OPEN);
-      //LatchEndpoints
+      tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
+      if (switchClick) menuState = menuState - 5;
+      BRAKE_OPEN = BRAKE_OPEN + 5 * knobInc;
+      brakeServoPosition = BRAKE_OPEN;
+      break;
+
+    case 160:  //latchMin
+      tft.setCursor(0, 8 * PIXELPERLINE, 4);
+      tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
+      tft.print("LtchMin:");
+      tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
+      tft.println(LATCH_OPEN);
+      if (switchClick) menuState = menuState + 5;
+      menuState = menuState + 10 * knobInc;
+      break;
+    case 165:
       tft.setCursor(0, 8 * PIXELPERLINE, 4);
       tft.print("LtchMin:");
+      tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
       tft.println(LATCH_OPEN);
+      tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
+      if (switchClick) menuState = menuState - 5;
+      LATCH_OPEN = LATCH_OPEN + 5 * knobInc;
+      latchServoPosition = LATCH_OPEN;
+      break;
+
+    case 170:  //latchMax
+      tft.setCursor(0, 9 * PIXELPERLINE, 4);
+      tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
+      tft.print("LtchMax:");
+      tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
+      tft.println(LATCH_CLOSE);
+      if (switchClick) menuState = menuState + 5;
+      menuState = menuState + 10 * knobInc;
+      break;
+    case 175:
       tft.setCursor(0, 9 * PIXELPERLINE, 4);
       tft.print("LtchMax:");
+      tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
       tft.println(LATCH_CLOSE);
+      tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
+      if (switchClick) menuState = menuState - 5;
+      LATCH_CLOSE = LATCH_CLOSE + 5 * knobInc;
+      latchServoPosition = LATCH_CLOSE;
+      break;
+
+
+    case 180:  //Save
       tft.setCursor(0, 10 * PIXELPERLINE, 4);
+      tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
       tft.print("   SAVE   ");
-    }
+      tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
 
-    switch (menuState) {
-      case 0:                             // main, no hilite
-        if (switchClick) menuState = 20;  // jump to highlite w/ click
-        break;
+      if (switchClick) menuState = 0;  //Click to save
+      {
+        if (SD.exists("/target.txt")) SD.remove("/target.txt");
+        sprintf(numString, "%05d", (int)(TARGET_ALT_M * 10.0));  //store in decimeters
+        writeFile(SD, "/target.txt", numString);
 
-      case 10:  // wraparound to end of main
-        menuState = 50;
-        break;
+        if (SD.exists("/latchopen.txt")) SD.remove("/latchopen.txt");
+        sprintf(numString, "%05d", LATCH_OPEN);
+        writeFile(SD, "/latchopen.txt", numString);
 
-      case 20:  //Brake Operate
-        tft.setCursor(0, 7 * PIXELPERLINE, 4);
-        tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-        tft.print("Brakes: ");
-        tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-        if (brakeServoPosition == BRAKE_OPEN) {
-          tft.print("OPEN");
-        } else if (brakeServoPosition == BRAKE_CLOSE) {
-          tft.print("SHUT");
-        } else {
-          tft.print(map(brakeServoPosition, 1220, 1925, 0, 100));
-          tft.print("%");
-        }
-        if (switchClick) menuState = menuState + 5;
-        menuState = menuState + 10 * knobInc;
-        break;
-      case 25:
-        tft.setCursor(0, 7 * PIXELPERLINE, 4);
-        tft.print("Brakes: ");
-        tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-        if (brakeServoPosition == BRAKE_OPEN) {
-          tft.print("OPEN ");
-        } else if (brakeServoPosition == BRAKE_CLOSE) {
-          tft.print("SHUT");
-        } else {
-          tft.print(map(brakeServoPosition, 1220, 1925, 0, 100));
-          tft.print("%");
-        }
-        tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
+        if (SD.exists("/latchshut.txt")) SD.remove("/latchshut.txt");
+        sprintf(numString, "%05d", LATCH_CLOSE);
+        writeFile(SD, "/latchshut.txt", numString);
 
-        if (knobInc) {
-          switch (knobInc) {
-            case 1:
-              brakeServoPosition = BRAKE_OPEN;
-              break;
-            case -1:
-              brakeServoPosition = BRAKE_CLOSE;
-              break;
-          }
-        }
-        if (switchClick) menuState = menuState - 5;
-        break;
+        if (SD.exists("/brakeopen.txt")) SD.remove("/brakeopen.txt");
+        sprintf(numString, "%05d", BRAKE_OPEN);
+        writeFile(SD, "/brakeopen.txt", numString);
 
-      case 30:  //Latch Operate
-        tft.setCursor(0, 8 * PIXELPERLINE, 4);
-        tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-        tft.print("Latch: ");
-        tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-        if (latchServoPosition == LATCH_OPEN) {
-          tft.print("OPEN");
-        } else if (latchServoPosition == LATCH_CLOSE) {
-          tft.print("CLOSE");
-        } else {
-          tft.print(map(latchServoPosition, 2000, 1000, 0, 100));
-          tft.print("%");
-        }
-        if (switchClick) menuState = menuState + 5;
-        menuState = menuState + 10 * knobInc;
-        break;
-      case 35:
-        tft.setCursor(0, 8 * PIXELPERLINE, 4);
-        tft.print("Latch: ");
-        tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-        if (latchServoPosition == LATCH_OPEN) {
-          tft.print("OPEN ");
-        } else if (latchServoPosition == LATCH_CLOSE) {
-          tft.print("CLOSE");
-        } else {
-          tft.print(map(latchServoPosition, 2000, 1000, 0, 100));
-          tft.print("%");
-        }
-        tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-        if (knobInc) {
-          switch (knobInc) {
-            case 1:
-              latchServoPosition = LATCH_CLOSE;
-              break;
-            case -1:
-              latchServoPosition = LATCH_OPEN;
-              break;
-          }
-        }
-        if (switchClick) menuState = menuState - 5;
-        break;
+        if (SD.exists("/brakeshut.txt")) SD.remove("/brakeshut.txt");
+        sprintf(numString, "%05d", BRAKE_CLOSE);
+        writeFile(SD, "/brakeshut.txt", numString);
 
-      case 40:  //EDIT
-        tft.setCursor(0, 9 * PIXELPERLINE, 4);
-        tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-        tft.print("   EDIT   ");
-        tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-        menuState = menuState + 10 * knobInc;
-        if (switchClick) menuState = 110;  //Click to edit
-        break;
+        if (SD.exists("/hpa.txt")) SD.remove("/hpa.txt");
+        sprintf(numString, "%05d", HPA);
+        writeFile(SD, "/hpa.txt", numString);
 
-      case 50:  //DONE
-        tft.setCursor(0, 10 * PIXELPERLINE, 4);
-        tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-        tft.print("   DONE   ");
-        tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-        menuState = menuState + 10 * knobInc;
-        if (switchClick) menuState = 0;  //Click to go unhilited main
-        break;
+        if (SD.exists("/deploydelay.txt")) SD.remove("/deploydelay.txt");
+        sprintf(numString, "%05d", deployDelay);
+        writeFile(SD, "/deploydelay.txt", numString);
+      }
+      menuState = menuState + 10 * knobInc;
+      break;
 
-      case 60:  // wraparound to top of main
-        menuState = 20;
-        break;
+    case 190:           //wraparound
+      menuState = 110;  //back to top
+      break;
 
-      case 100:  // wraparound to end of edit
-        menuState = 180;
-        break;
-
-      case 110:                                  // Target
-        tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-        tft.setCursor(0, 3 * PIXELPERLINE, 4);
-        tft.print("Target: ");
-        tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-        tft.println((int)round(TARGET_ALT_M * M2FEET));
-        if (switchClick) menuState = menuState + 5;
-        menuState = menuState + 10 * knobInc;
-        break;
-      case 115:
-        tft.setCursor(0, 3 * PIXELPERLINE, 4);
-        tft.print("Target: ");
-        tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-        tft.println((int)round(TARGET_ALT_M * M2FEET));
-        tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-        if (switchClick) menuState = menuState - 5;
-        TARGET_ALT_M = TARGET_ALT_M + (knobInc * FEET2M);  //increment by foot
-        break;
-
-      case 120:                                  // HPA
-        tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-        tft.setCursor(0, 4 * PIXELPERLINE, 4);
-        tft.print("HPA: ");
-        tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-        tft.println(HPA);
-        if (switchClick) menuState = menuState + 5;
-        menuState = menuState + 10 * knobInc;
-        break;
-      case 125:
-        tft.setCursor(0, 4 * PIXELPERLINE, 4);
-        tft.print("HPA: ");
-        tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-        tft.println(HPA);
-        tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-        if (switchClick) menuState = menuState - 5;
-        HPA = HPA + knobInc;
-        break;
-
-      case 130:  //deploy
-        tft.setCursor(0, 5 * PIXELPERLINE, 4);
-        tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-        tft.print("Deploy: ");
-        tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-        tft.println(deployDelay);
-        if (switchClick) menuState = menuState + 5;
-        menuState = menuState + 10 * knobInc;
-        break;
-      case 135:
-        tft.setCursor(0, 5 * PIXELPERLINE, 4);
-        tft.print("Deploy: ");
-        tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-        tft.println(deployDelay);
-        tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-        if (switchClick) menuState = menuState - 5;
-        deployDelay = deployDelay + 100 * knobInc;
-        break;
-
-      case 140:  //brakeMin
-        tft.setCursor(0, 6 * PIXELPERLINE, 4);
-        tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-        tft.print("BrkMin:");
-        tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-        tft.println(BRAKE_CLOSE);
-        if (switchClick) menuState = menuState + 5;
-        menuState = menuState + 10 * knobInc;
-        break;
-      case 145:
-        tft.setCursor(0, 6 * PIXELPERLINE, 4);
-        tft.print("BrkMin:");
-        tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-        tft.println(BRAKE_CLOSE);
-        tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-        if (switchClick) menuState = menuState - 5;
-        BRAKE_CLOSE = BRAKE_CLOSE + 5 * knobInc;
-        brakeServoPosition = BRAKE_CLOSE;
-        break;
-
-      case 150:  //brakeMax
-        tft.setCursor(0, 7 * PIXELPERLINE, 4);
-        tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-        tft.print("BrkMax:");
-        tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-        tft.println(BRAKE_OPEN);
-        if (switchClick) menuState = menuState + 5;
-        menuState = menuState + 10 * knobInc;
-        break;
-      case 155:
-        tft.setCursor(0, 7 * PIXELPERLINE, 4);
-        tft.print("BrkMax:");
-        tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-        tft.println(BRAKE_OPEN);
-        tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-        if (switchClick) menuState = menuState - 5;
-        BRAKE_OPEN = BRAKE_OPEN + 5 * knobInc;
-        brakeServoPosition = BRAKE_OPEN;
-        break;
-
-      case 160:  //latchMin
-        tft.setCursor(0, 8 * PIXELPERLINE, 4);
-        tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-        tft.print("LtchMin:");
-        tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-        tft.println(LATCH_OPEN);
-        if (switchClick) menuState = menuState + 5;
-        menuState = menuState + 10 * knobInc;
-        break;
-      case 165:
-        tft.setCursor(0, 8 * PIXELPERLINE, 4);
-        tft.print("LtchMin:");
-        tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-        tft.println(LATCH_OPEN);
-        tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-        if (switchClick) menuState = menuState - 5;
-        LATCH_OPEN = LATCH_OPEN + 5 * knobInc;
-        latchServoPosition = LATCH_OPEN;
-        break;
-
-      case 170:  //latchMax
-        tft.setCursor(0, 9 * PIXELPERLINE, 4);
-        tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-        tft.print("LtchMax:");
-        tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-        tft.println(LATCH_CLOSE);
-        if (switchClick) menuState = menuState + 5;
-        menuState = menuState + 10 * knobInc;
-        break;
-      case 175:
-        tft.setCursor(0, 9 * PIXELPERLINE, 4);
-        tft.print("LtchMax:");
-        tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-        tft.println(LATCH_CLOSE);
-        tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-        if (switchClick) menuState = menuState - 5;
-        LATCH_CLOSE = LATCH_CLOSE + 5 * knobInc;
-        latchServoPosition = LATCH_CLOSE;
-        break;
-
-
-      case 180:  //Save
-        tft.setCursor(0, 10 * PIXELPERLINE, 4);
-        tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-        tft.print("   SAVE   ");
-        tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-
-        if (switchClick) menuState = 0;  //Click to save
-        {
-          if (SD.exists("/target.txt")) SD.remove("/target.txt");
-          sprintf(numString, "%05d", (int)(TARGET_ALT_M * 10.0));  //store in decimeters
-          writeFile(SD, "/target.txt", numString);
-
-          if (SD.exists("/latchopen.txt")) SD.remove("/latchopen.txt");
-          sprintf(numString, "%05d", LATCH_OPEN);
-          writeFile(SD, "/latchopen.txt", numString);
-
-          if (SD.exists("/latchshut.txt")) SD.remove("/latchshut.txt");
-          sprintf(numString, "%05d", LATCH_CLOSE);
-          writeFile(SD, "/latchshut.txt", numString);
-
-          if (SD.exists("/brakeopen.txt")) SD.remove("/brakeopen.txt");
-          sprintf(numString, "%05d", BRAKE_OPEN);
-          writeFile(SD, "/brakeopen.txt", numString);
-
-          if (SD.exists("/brakeshut.txt")) SD.remove("/brakeshut.txt");
-          sprintf(numString, "%05d", BRAKE_CLOSE);
-          writeFile(SD, "/brakeshut.txt", numString);
-
-          if (SD.exists("/hpa.txt")) SD.remove("/hpa.txt");
-          sprintf(numString, "%05d", HPA);
-          writeFile(SD, "/hpa.txt", numString);
-
-          if (SD.exists("/deploydelay.txt")) SD.remove("/deploydelay.txt");
-          sprintf(numString, "%05d", deployDelay);
-          writeFile(SD, "/deploydelay.txt", numString);
-        }
-        menuState = menuState + 10 * knobInc;
-        break;
-
-      case 190:           //wraparound
-        menuState = 110;  //back to top
-        break;
-
-      default:  // state 0
-        // if nothing else matches, do the default
-        // default is optional
-        break;
-    }
-
-    lcdUpdate = true;
-    if (prevMenuState == menuState) lcdUpdate = false;
-    if (abs(prevMenuState - menuState) > 100) {  // wipe background black if switching menu <-> edit
-      tft.fillScreen(TFT_BLACK);
-    }
-    prevMenuState = menuState;
+    default:  // state 0
+      // if nothing else matches, do the default
+      // default is optional
+      break;
   }
 
-  //SERIAL
-  if (millis() - serialLoop > serialms) {
-    serialLoop = millis();
-    if (SERIAL_DEBUG) {
+  lcdUpdate = true;
+  if (prevMenuState == menuState) lcdUpdate = false;
+  if (abs(prevMenuState - menuState) > 100) {  // wipe background black if switching menu <-> edit
+    tft.fillScreen(TFT_BLACK);
+  }
+  prevMenuState = menuState;
+}
 
-      Serial.print(" hZ:");
-      float deltaMs = (float)(millis() - lastloop);
-      if (deltaMs > 0) {
-        Serial.print(1000.0 / deltaMs);
-      } else {
-        Serial.print("--");
-      }
-      Serial.print(" menuState ");
-      Serial.print(menuState);
-      Serial.print(" dataString: ");
-      Serial.println(dataString);
+void mainTaskCB() {
+  leds[0] = CRGB::Green;
+
+  currentTime = millis();
+  deltaT = (currentTime - lastloop) / 1000.0;  // Convert to seconds
+  lastloop = currentTime;
+
+  // Calculate rate
+  if (altRA.getCount() >= SAMPLE_WINDOW) {                   // calculate once 20samples stored
+    float newest = altRA.getAverageLast(SAMPLE_WINDOW / 2);  // Average of newest half
+    float older = altRA.getAverageLast(SAMPLE_WINDOW);       // Average of all SAMPLE_WINDOW readings
+    rate = (newest - older) / deltaT;                        // rate of change between the averages
+  }
+
+  // test for flight states:
+  // no launch
+  if (!launch_detected) {  //hasn't launched, keep updating Ground level
+    // Check if we need to correct for drift
+    dif_alt = current_alt - gnd_alt;
+    if (abs(dif_alt) > DRIFT_THRESHOLD_M) {
+      gnd_alt = altRA.getAverage();  // Reset groundlevel  using running average
+      // i think this is redundant, but leaving for double check...
+      //dif_alt = current_alt - gnd_alt;  // reset current height to gnd so it doesn't jummp as gnd changed.
     }
+
+    if (rate > LAUNCH_THRESHOLD_MpS) {  // moving up at > 10m/s
+      launch_detected = true;
+
+      if (SERIAL_DEBUG) {
+        Serial.println("Launch detected!");
+        Serial.print("Launch velocity: ");
+        Serial.print(rate);
+        Serial.println(" m/s");
+      }
+    }
+  } else {                            // launched! update altitude
+    dif_alt = current_alt - gnd_alt;  // setting dif_alt each loop
+  }
+
+  if (launch_detected && !(apogee1_detected || apogee2_detected)) {  // flying up, neither apogee
+    //method 1 average compare:
+    if ((altRA.getMax() - altRA.getAverageLast(6)) > APOGEE_THRESHOLD_M) {  // if max is 20 more then average of last 0.2 sec, apogee happened
+      apogee1_detected = true;
+      apogeeTime = millis();
+    }
+
+    //method 2 max inflection:
+    if (prevMax_alt > altRA.getMax() && !maxInflected) {  //check if max is not increasing..
+      maxInflectTime = millis();
+      maxInflected = true;
+    }
+    if (prevMax_alt <= altRA.getMax()) {
+      prevMax_alt = altRA.getMax();  // record max alt
+      maxInflected = false;
+    }
+    if (maxInflected && (millis() - maxInflectTime > 330)) {  //if it was not inxreasing for 1/3 sec then apogee...
+      apogee2_detected = true;
+      apogeeTime = millis();
+    }
+  }
+
+  if (apogee1_detected || apogee2_detected) {   // has turned around
+    if (millis() - apogeeTime > deployDelay) {  //deploy delay is in ms of a sec so 10000 ms = 10 s
+      latchServoPosition = LATCH_OPEN;
+    }
+  }
+
+  //LOGGING
+
+  //fill datastring with logging data:
+  //FlightNum, seconds, altitude(ft), rate(m/s), ground level (ft), max(ft), brakesrvo, latchsrvo, launch, apogee1, apogee2, X, Y, Z(m/s^2), batt(mV)
+  sprintf(dataString, "FN%d,%4.3f,%4.2f,%4.2f,%4.2f,%4.2f,%d,%d,%d,%d,%d,%4.1f,%4.1f,%4.1f,%d\n",
+          FLIGHT_NUM, currentTime * .001, dif_alt * M2FEET, rate, gnd_alt * M2FEET, (altRA.getMax() - ini_alt) * M2FEET,
+          brakeServoPosition, latchServoPosition, launch_detected, apogee1_detected, apogee2_detected,
+          (float)accel.acceleration.x, (float)accel.acceleration.y, (float)accel.acceleration.z, battery.voltage());
+
+  // fill buffer
+  if (i <= 9000) {
+    i += sprintf(buffer + i, dataString);
   }
 }
 
-void loop(){
+void readSensorsCB() {
+  //  /* Get a new normalized sensor event */
+  sensors_event_t accel;
+  sensors_event_t gyro;
+  sensors_event_t temp;
+
+  icm.getEvent(&accel, &gyro, &temp);
+  current_alt = bmp.readAltitude(HPA);
+  altRA.addValue(current_alt);  // Store actual altitude
+}
+
+void writeSDdataCB() {
+  if (i > 9000) {
+    appendFile(SD, rocketLog, buffer);
+    i = 0;
+  }
+}
+
+void writeOutputsCB() {
+  FastLED.show();
+  brakeServo.write(brakeServoPosition);
+  latchServo.write(latchServoPosition);
+}
+
+void serialOutputCB() {
+  serialLoop = millis();
+  if (SERIAL_DEBUG) {
+
+    Serial.print(" hZ:");
+    float deltaMs = (float)(millis() - lastloop);
+    if (deltaMs > 0) {
+      Serial.print(1000.0 / deltaMs);
+    } else {
+      Serial.print("--");
+    }
+    Serial.print(" menuState ");
+    Serial.print(menuState);
+    Serial.print(" dataString: ");
+    Serial.println(dataString);
+  }
+}
+
+void loop() {
   tasks0.execute();
 }
 
-void loop1(){
+void loop1() {
   tasks1.execute();
 }
