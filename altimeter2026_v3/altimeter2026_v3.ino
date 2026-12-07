@@ -342,9 +342,10 @@ void setup() {
     if (SERIAL_DEBUG) Serial.println("ICM20649 Found!");
     tft.println("ACCEL ok");
   }
+  icm.setAccelDLPF();
   icm.setAccelRange(ICM20649_ACCEL_RANGE_30_G);
   icm.setGyroRange(ICM20649_GYRO_RANGE_500_DPS);
-  //  icm.setAccelRateDivisor(4095);
+  icm.setAccelRateDivisor(4);
   uint16_t accel_divisor = icm.getAccelRateDivisor();
   float accel_rate = 1125 / (1.0 + accel_divisor);
 
@@ -353,7 +354,7 @@ void setup() {
   Serial.print("Accelerometer data rate (Hz) is approximately: ");
   Serial.println(accel_rate);
 
-  //  icm.setGyroRateDivisor(255);
+  icm.setGyroRateDivisor(4);
   uint8_t gyro_divisor = icm.getGyroRateDivisor();
   float gyro_rate = 1100 / (1.0 + gyro_divisor);
 
@@ -362,9 +363,6 @@ void setup() {
   Serial.print("Gyro data rate (Hz) is approximately: ");
   Serial.println(gyro_rate);
 
-  icm.setAccelDLPF();
-
-
   if (!bmp.begin_I2C()) {  // hardware I2C mode, can pass in address & alt Wire
     if (SERIAL_DEBUG) Serial.println("Could not find a valid BMP3 sensor, check wiring!");
     tft.println("BMP fail");
@@ -372,13 +370,15 @@ void setup() {
       ;
   }
   // Set up oversampling and filter initialization
-  bmp.setTemperatureOversampling(BMP3_OVERSAMPLING_8X);
-  bmp.setPressureOversampling(BMP3_OVERSAMPLING_4X);
+  bmp.setTemperatureOversampling(BMP3_NO_OVERSAMPLING);
+  bmp.setPressureOversampling(BMP3_OVERSAMPLING_2X);
   bmp.setIIRFilterCoeff(BMP3_IIR_FILTER_COEFF_3);
-  bmp.setOutputDataRate(BMP3_ODR_50_HZ);  //options BMP3_ODR_200_HZ  BMP3_ODR_100_HZ   BMP3_ODR_50_HZ
+  bmp.setOutputDataRate(BMP3_ODR_100_HZ);  //option changed from   BMP3_ODR_50_HZ
 
   if (SERIAL_DEBUG) Serial.println("BMP390 Found!");
   tft.println("BMP ok");
+
+  Wire.setClock(400000);   // higher speed IIC for sensors
 
   FastLED.addLeds<WS2812, DATA_PIN>(leds, NUM_LEDS);  // GRB ordering is assumed
   leds[0] = CRGB::Red;
