@@ -1,6 +1,5 @@
-#include <stdint.h>
 /*
-Set processor to raspberry pi pico 2 for RP2350-LCD-1.47-A
+Set processor to raspberry pi pico 2
 
 Pins:
 SCL 5
@@ -10,7 +9,6 @@ SERVO_PIN 3
 latchServo pin 2
 switch PIN 8
 
-11/01 Changed dc converter to matek 5v BEC, servos not causing brownouts now.
 
 10/23 - problems:
 brownouts, set HPA before zero calib. (default was 1017), not logging after launch detect
