@@ -24,9 +24,9 @@
 unsigned long currentTime;
 
 
-char rocketLog[20];   // log file path name, numered by FN
-char dataString[75];  // SD line logging string
-char buffer[10000];   // ram buffer to hold log before SD
+char rocketLog[20];    // log file path name, numered by FN
+char dataString[100];  // SD line logging string
+char buffer[10000];    // ram buffer to hold log before SD
 
 struct rocket_t {
   sensors_event_t accel;  //accelerometer readings obj
@@ -34,6 +34,7 @@ struct rocket_t {
   sensors_event_t temp;
   uint32_t millisec;              // time in milliseconds, set at sensor reads
   float altitudeGroundLevel = 0;  // altitude above ground level in m, set in sensor reads
+  float smoothAlt = 0;            // filtered altitude above ground in m
   float altitudeSeaLevel = 0;     // altutude above sea level in M, set in sensor reads
   int brakeServoPosition = 1500;  // airbrake servo
   int latchServoPosition = 1500;  // dual deploy latch servo
@@ -45,7 +46,8 @@ struct rocket_t {
   int BRAKE_CLOSE = 1925;         // brakes closed
   int HPA = 1017;
   int DEPLOY_DELAY = 4900;       // dual deploy in milliseconds
-  int bufferIndex = 0;           // log buffer index
+  volatile int bufferIndex = 0;  // log buffer index
+  bool latch = true;             // latch closed
   bool launch = false;           // launch detected
   bool apogee1 = false;          // apogee1 occurred (difference of averages)
   bool apogee2 = false;          // apogee2 occurred (maximum notincreasing)
@@ -66,24 +68,24 @@ struct flight_t {  // data for each flight
   float targetAlt;
   float targetDuration;
   int DEPLOY_DELAY;  // delay setting
-  int LATCH_OPEN;    // open
+  int LATCH_OPEN;    // open position
   int LATCH_CLOSE;   // shut
   int BRAKE_OPEN;    // full brake
   int BRAKE_CLOSE;   // brakes off
 };
 
-struct log_t {  // data to log each main task loop
-  uint32_t milliseconds;
-  float altitude;
-  float max;
-  float accelX;
-  float accelY;
-  float accelZ;
-  float rate;
-  int brakePosition;
-  bool apogee1;
-  bool apogee2;
-  bool launch;
-  bool latch;
-  int millivolts;
+struct log_t {         //log each main task loop (units commented)
+  uint32_t millisec;   // milliseconds
+  float altitude_m;    // meters
+  float smaltitude_m;  // meters
+  float accelX_mpss;   // meters per sec^2
+  float accelY_mpss;   // meters per sec^2
+  float accelZ_mpss;   // meters per sec^2
+  float rate_mps;      // meters per sec
+  int brakePosition;   // int
+  bool apogee1;        // bool
+  bool apogee2;        // bool
+  bool launch;         // bool
+  bool latch;          // bool
+  int millivolts;      // millivolts
 };

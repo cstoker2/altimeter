@@ -258,7 +258,7 @@ void setupSD() {  // setup SD and read files
   tft.println("SD ok");
 
   // read flight variables from SD card
-  char numString[5];            // short string for logging fn
+  char numString[6];            // short string for logging fn
   if (SD.exists("/hpa.txt")) {  // ground level air pressure in text file
     rocket.HPA = read3File(SD, "/hpa.txt");
     SD.remove("/hpa.txt");
@@ -302,7 +302,7 @@ void setupSD() {  // setup SD and read files
   sprintf(rocketLog, "FN%05dlog.txt", rocket.FLIGHT_NUM);  // setup logfile name
 
   if (SD.exists("/latchopen.txt")) { rocket.LATCH_OPEN = read3File(SD, "/latchopen.txt"); }
-  if (SD.exists("/latchshut.txt")) { rocket.LATCH_CLOSE = read3File(SD, "/latchcshut.txt"); }
+  if (SD.exists("/latchshut.txt")) { rocket.LATCH_CLOSE = read3File(SD, "/latchshut.txt"); }
   if (SD.exists("/brakeopen.txt")) { rocket.BRAKE_OPEN = read3File(SD, "/brakeopen.txt"); }
   if (SD.exists("/brakeshut.txt")) { rocket.BRAKE_CLOSE = read3File(SD, "/brakeshut.txt"); }
 
@@ -923,6 +923,8 @@ void mainTaskCB() {
   static uint32_t lastloop = 0;
   leds[0] = CRGB::Green;
 
+  rocket.smoothAlt = averageSeaLevelAlt.getAverageLast(4);
+
   rocket.deltaT = (rocket.millisec - lastloop) * 0.001;  // Convert to seconds
   lastloop = rocket.millisec;
 
@@ -990,14 +992,15 @@ void mainTaskCB() {
       rocket.latchServoPosition = rocket.LATCH_OPEN;
     }
   }
-  log();
+  logData();
 }
 
 //LOG
-void log();
-{
+void logData() {
   //fill datastring with logging data:
-  //FlightNum, seconds, altitude(ft), rate(m/s), ground level (ft), max(ft), brakesrvo, latchsrvo, launch, apogee1, apogee2, X, Y, Z(m/s^2), batt(mV)
+
+  //millisec,altitude_m,smaltitude_m,accelX_mpss,accelY_mpss,accelZ_mpss,rate_mps,brakePosition,apogee1,apogee2,launch,latch, millivolts
+
   sprintf(dataString, "FN%d,%4.3f,%4.2f,%4.2f,%4.2f,%4.2f,%d,%d,%d,%d,%d,%4.1f,%4.1f,%4.1f,%d\n",
           rocket.FLIGHT_NUM, rocket.millisec * .001, rocket.altitudeGroundLevel * M2FEET,
           rocket.rate, rocket.gnd_alt * M2FEET, (averageSeaLevelAlt.getMax() - rocket.gnd_alt) * M2FEET,
@@ -1007,7 +1010,7 @@ void log();
 
   // add line to buffer
   if (rocket.bufferIndex <= 9000) {
-    rocket.bufferIndex += sprintf(buffer + rocket.bufferIndex, dataString);
+    rocket.bufferIndex += sprintf((buffer + rocket.bufferIndex), dataString);
   }
 
   if (rocket.bufferIndex > 9000) {
