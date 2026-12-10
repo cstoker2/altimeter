@@ -20,9 +20,9 @@
 #include "header.h"
 
 rocket_t rocket;
-flight_t flight;  // once-per-flight values, written to meta file at boot
-log_t lastLog;    // most recent record
-logBuf_t logBuf[2];  // log buffers (2, alternating)
+flight_t flight;     // once-per-flight values, written to meta file at boot
+log_t lastLog;       // most recent record for serial output
+logBuf_t logBuf[2];  // big log buffers (2, alternating)
 
 Servo brakeServo;  // brakes
 Servo latchServo;  // dual deploy latch
@@ -34,7 +34,7 @@ Adafruit_BMP3XX bmp;    // barometric sensor
 
 CRGB leds[NUM_LEDS];  //rgb led
 
-TFT_eSPI tft = TFT_eSPI();  // display screen
+TFT_eSPI tft = TFT_eSPI();  // display screen 172x320px
 
 RunningAverage averageLaunchAlt(500);    // alt of the ground in m, avg 500 measurments (5 seconds 100hz)
 RunningAverage averageSeaLevelAlt(100);  // alt above sea level in m, avg 100 measurments (1 second 100hz)
@@ -65,7 +65,88 @@ Task menu(250, TASK_FOREVER, &menuCB, &tasks1);         // 4 hz, turned off at l
 Task display(250, TASK_FOREVER, &displayCB, &tasks1);   // 4 hz
 Task sdWriter(50, TASK_FOREVER, &sdWriterCB, &tasks1);  // 20hz writes to SD
 
-// CSV column header for output
+
+void setup() {
+  rp2040.idleOtherCore();  // turn off core1 for setup
+  Serial.begin(115200);
+  delay(1000);
+
+  if (SERIAL_DEBUG) Serial.println("Altimeter startup");
+
+  tft.init();
+  tft.setRotation(2);  // usbport at bottom
+  tft.fillScreen(TFT_GREY);
+  tft.setCursor(0, 0, 4);                  // Set "cursor" at top left corner of display (0,0) and select font 4
+  tft.setTextColor(TFT_GREEN, TFT_BLACK);  // Set the font colour to be white with a black background,
+  tft.setTextSize(1);                      //set text size multiplier to 1
+  tft.print("Altimeter V");
+  tft.println(FW_VERSION);
+
+  FastLED.addLeds<WS2812, LED_DATA_PIN>(leds, NUM_LEDS);  // GRB ordering is assumed
+
+  pinMode(SWITCH_PIN, INPUT_PULLUP);  // set encoder button pin high so presses are detected by pulling down to gnd
+
+  analogReadResolution(12);
+  battery.begin(3300, (10.41 + 6.55) / 6.55, &asigmoidal);
+  tft.println("Battery:");
+  tft.print(battery.voltage() / 1000.0);
+  tft.print("v ");
+
+  setupSD();
+  setupSensors();
+
+  brakeServo.attach(BRAKE_SERVO_PIN, 1000, 2000);
+  rocket.brakeServoPosition = rocket.BRAKE_CLOSE;
+
+  latchServo.attach(LATCH_SERVO_PIN, 1000, 2000);
+  rocket.latchServoPosition = rocket.LATCH_OPEN;
+
+  //prompt to enter log transfer mode
+  tft.print("Xfer..? ");
+  Serial.println("Press T within 10 seconds to enter log transfer menu...");
+  unsigned long promptStart = millis();
+  while (millis() - promptStart < 10000) {
+    if (Serial.available()) {
+      char c = Serial.read();
+      if (c == 'T' || c == 't') {
+        serialLogTransfer();
+        break;
+      }
+    }
+  }
+
+  tft.fillScreen(TFT_BLACK);
+
+  // flight meta file, written once
+  writeMetaFile();
+
+  // start with an empty binary log and both buffers free
+  if (SD.exists(binPath)) SD.remove(binPath);
+  for (int i = 0; i < 2; i++) {
+    logBuf[i].count = 0;
+    logBuf[i].state = BUF_FREE;
+  }
+
+  //start core0 tasks
+  readSensors.enable();
+  writeOutputs.enable();
+  if (SERIAL_DEBUG) { serialOutput.enable(); }
+
+  // start core1 tasks
+  menu.enable();
+  display.enable();
+  sdWriter.enable();
+
+  // not enabled
+  //mainTask   // reset from sensorRead
+
+  rp2040.resumeOtherCore();  // turn on core 1 again
+}
+
+void setup1() {
+  delay(1);
+}
+// CSV column headers
 const char *LOG_CSV_HEADER = "millisec,altitude_m,smaltitude_m,accelX_mpss,accelY_mpss,accelZ_mpss,rate_mps,brakePosition,apogee1,apogee2,launch,latch,millivolts";
 
 // format of CSV line
@@ -426,8 +507,7 @@ void setupSensors() {      //initialize sensors and calibrate zero altitude
   }
 }
 
-// fill flight_t and write it to FN#####meta.txt
-void writeMetaFile() {
+void writeMetaFile() {  // fill flight data and write it to FN#####meta.txt
   flight.fwVersion = FW_VERSION;
   flight.number = rocket.FLIGHT_NUM;
   flight.groundAltitude = rocket.gnd_alt;
@@ -444,20 +524,20 @@ void writeMetaFile() {
 
   char meta[512];
   snprintf(meta, sizeof(meta),
-           "fw_version: %d\n"
-           "flight_number: %d\n"
-           "hpa: %d\n"
-           "target_alt_m: %.2f\n"
-           "target_alt_ft: %.2f\n"
-           "deploy_delay_ms: %d\n"
-           "latch_open: %d\n"
-           "latch_close: %d\n"
-           "brake_open: %d\n"
-           "brake_close: %d\n"
-           "ground_alt_m: %.2f\n"
-           "ground_alt_ft: %.2f\n"
-           "record_size_bytes: %d\n"
-           "sample_interval_ms: %d",  // writeFile adds the final newline
+           "---fw_version: %d\n"
+           "---flight_number: %d\n"
+           "---hpa: %d\n"
+           "---target_alt_m: %.2f\n"
+           "---target_alt_ft: %.2f\n"
+           "---deploy_delay_ms: %d\n"
+           "---latch_open: %d\n"
+           "---latch_close: %d\n"
+           "---brake_open: %d\n"
+           "---brake_close: %d\n"
+           "---ground_alt_m: %.2f\n"
+           "---ground_alt_ft: %.2f\n"
+           "---record_size_bytes: %d\n"
+           "---sample_interval_ms: %d",  // writeFile adds the final newline
            flight.fwVersion, flight.number, flight.HPA,
            flight.targetAlt, flight.targetAlt * M2FEET,
            flight.DEPLOY_DELAY, flight.LATCH_OPEN, flight.LATCH_CLOSE,
@@ -469,95 +549,14 @@ void writeMetaFile() {
   writeFile(SD, metaPath, meta);
 }
 
-void setup() {
-  rp2040.idleOtherCore();  // turn off core1 for setup
-  Serial.begin(115200);
-  delay(1000);
-
-  if (SERIAL_DEBUG) Serial.println("Altimeter startup");
-
-  tft.init();
-  tft.setRotation(2);  // usbport at bottom
-  tft.fillScreen(TFT_GREY);
-  tft.setCursor(0, 0, 4);                  // Set "cursor" at top left corner of display (0,0) and select font 4
-  tft.setTextColor(TFT_GREEN, TFT_BLACK);  // Set the font colour to be white with a black background,
-  tft.setTextSize(1);                      //set text size multiplier to 1
-  tft.print("Altimeter V");
-  tft.println(FW_VERSION);
-
-  FastLED.addLeds<WS2812, LED_DATA_PIN>(leds, NUM_LEDS);  // GRB ordering is assumed
-
-  pinMode(SWITCH_PIN, INPUT_PULLUP);  // set encoder button pin high so presses are detected by pulling down to gnd
-
-  analogReadResolution(12);
-  battery.begin(3300, (10.41 + 6.55) / 6.55, &asigmoidal);
-  tft.println("Battery:");
-  tft.print(battery.voltage() / 1000.0);
-  tft.print("v ");
-
-  setupSD();
-  setupSensors();
-
-  brakeServo.attach(BRAKE_SERVO_PIN, 1000, 2000);
-  rocket.brakeServoPosition = rocket.BRAKE_CLOSE;
-
-  latchServo.attach(LATCH_SERVO_PIN, 1000, 2000);
-  rocket.latchServoPosition = rocket.LATCH_OPEN;
-
-  //prompt to enter log transfer mode
-  tft.print("Xfer..? ");
-  Serial.println("Press T within 10 seconds to enter log transfer menu...");
-  unsigned long promptStart = millis();
-  while (millis() - promptStart < 10000) {
-    if (Serial.available()) {
-      char c = Serial.read();
-      if (c == 'T' || c == 't') {
-        serialLogTransfer();
-        break;
-      }
-    }
-  }
-
-  tft.fillScreen(TFT_BLACK);
-
-  // flight meta file, written once
-  writeMetaFile();
-
-  // start with an empty binary log and both buffers free
-  if (SD.exists(binPath)) SD.remove(binPath);
-  for (int i = 0; i < 2; i++) {
-    logBuf[i].count = 0;
-    logBuf[i].state = BUF_FREE;
-  }
-
-  //start core0 tasks
-  readSensors.enable();
-  writeOutputs.enable();
-  if (SERIAL_DEBUG) { serialOutput.enable(); }
-
-  // start core1 tasks
-  menu.enable();
-  display.enable();
-  sdWriter.enable();
-
-  // not enabled
-  //mainTask   // reset from sensorRead
-
-  rp2040.resumeOtherCore();  // turn on core 1 again
-}
-
-void setup1() {
-  delay(1);
-}
-
 void displayCB() {
   char battString[8];  // short battery "7.55v" string
   tft.setCursor(5, 0, 4);
   tft.setTextColor(TFT_BLUE, TFT_BLACK);  //blue is actually red on lcd
   //topline
-  tft.print("V");
+  tft.print("r");  // revision
   tft.print(FW_VERSION);
-  tft.print("FN");
+  tft.print("#");
   tft.print(rocket.FLIGHT_NUM);
   tft.print(" ");
   dtostrf((battery.voltage() / 1000.0), 2, 2, battString);
@@ -568,6 +567,7 @@ void displayCB() {
   tft.setCursor(0, 1 * PIXELPERLINE, 4);
   tft.print("h: ");
   tft.print(rocket.altitudeGroundLevel * M2FEET);
+  tft.setCursor(76, 1 * PIXELPERLINE, 4);
   tft.print(" s");
   tft.println(round(millis() / 1000), 0);  // display without decimals
   //Max
@@ -1068,46 +1068,7 @@ void mainTaskCB() {
   logData();
 }
 
-//LOG  add one log record to the current buffer
-void logData() {
-  static uint8_t fillIdx = 0;  // active buffer
-  logBuf_t &buffer = logBuf[fillIdx];
-
-  if (buffer.state != BUF_FILLING) {
-    if (buffer.state == BUF_FREE) {  // claim the free buffer
-      buffer.count = 0;
-      buffer.state = BUF_FILLING;
-    } else {
-      return;  // overrun: drop records
-    }
-  }
-
-  log_t &record = buffer.rec[buffer.count];
-  record.millisec = rocket.millisec;
-  record.altitude_m = rocket.altitudeGroundLevel;
-  record.smaltitude_m = rocket.smoothAlt;
-  record.accelX_mpss = rocket.accel.acceleration.x;
-  record.accelY_mpss = rocket.accel.acceleration.y;
-  record.accelZ_mpss = rocket.accel.acceleration.z;
-  record.rate_mps = rocket.rate;
-  record.brakePosition = rocket.brakeServoPosition;
-  record.apogee1 = rocket.apogee1;
-  record.apogee2 = rocket.apogee2;
-  record.launch = rocket.launch;
-  record.latch = rocket.latch;
-  record.millivolts = battery.voltage();
-  lastLog = record;  // copy for serial debug output
-
-  buffer.count = buffer.count + 1;
-  if (buffer.count >= LOG_RECORDS_PER_BUF) {  // buffer full: hand it to core1, switch to the other one
-    __sync_synchronize();                     // records complete in memory before core1 can see READY
-    buffer.state = BUF_READY;
-    fillIdx ^= 1;
-  }
-}
-
-// write a full buffer to the .bin file
-void sdWriterCB() {
+void sdWriterCB() {  // write a full buffer to the .bin file
   static uint8_t writeIdx = 0;
   logBuf_t &buffer = logBuf[writeIdx];
 
@@ -1157,6 +1118,44 @@ void serialOutputCB() {
     formatLogCSV(line, sizeof(line), lastLog);
     Serial.print(" log: ");
     Serial.print(line);
+  }
+}
+
+//LOG  add one log record to the current buffer
+void logData() {
+  static uint8_t fillIdx = 0;  // active buffer
+  logBuf_t &buffer = logBuf[fillIdx];
+
+  if (buffer.state != BUF_FILLING) {
+    if (buffer.state == BUF_FREE) {  // claim the free buffer
+      buffer.count = 0;
+      buffer.state = BUF_FILLING;
+    } else {
+      return;  // overrun: drop records
+    }
+  }
+
+  log_t &record = buffer.rec[buffer.count];
+  record.millisec = rocket.millisec;
+  record.altitude_m = rocket.altitudeGroundLevel;
+  record.smaltitude_m = rocket.smoothAlt;
+  record.accelX_mpss = rocket.accel.acceleration.x;
+  record.accelY_mpss = rocket.accel.acceleration.y;
+  record.accelZ_mpss = rocket.accel.acceleration.z;
+  record.rate_mps = rocket.rate;
+  record.brakePosition = rocket.brakeServoPosition;
+  record.apogee1 = rocket.apogee1;
+  record.apogee2 = rocket.apogee2;
+  record.launch = rocket.launch;
+  record.latch = rocket.latch;
+  record.millivolts = battery.voltage();
+  lastLog = record;  // copy for serial debug output
+
+  buffer.count = buffer.count + 1;
+  if (buffer.count >= LOG_RECORDS_PER_BUF) {  // buffer full: hand it to core1, switch to the other one
+    __sync_synchronize();                     // records complete in memory before core1 can see READY
+    buffer.state = BUF_READY;
+    fillIdx ^= 1;
   }
 }
 
