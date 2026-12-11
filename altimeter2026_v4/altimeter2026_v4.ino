@@ -1107,7 +1107,7 @@ void mainTaskCB() {
       prevMax_alt = averageSeaLevelAlt.getMax();  // record max alt
       rocket.maxInflected = false;
     }
-    if (rocket.maxInflected && (rocket.millisec - maxInflectTime > 333)) {  //if it was not inxreasing for 1/3 sec then apogee...
+    if (rocket.maxInflected && (rocket.millisec - maxInflectTime > 300)) {  //if it was not inxreasing for 1/3 sec then apogee...
       rocket.apogee2 = true;
       rocket.apogeeTime = rocket.millisec;
     }
