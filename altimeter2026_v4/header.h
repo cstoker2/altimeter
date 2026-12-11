@@ -16,10 +16,10 @@
 #define FEET2M 0.3048     // foot to meter conversion factor
 #define FEET2DM 3.048     // feet to decimeter conversion factor
 
-#define LAUNCH_THRESHOLD_MpS 1.0  //3.0 // Launch detection threshold in meters/second
+#define LAUNCH_THRESHOLD_MpS 3.0  //3.0 // Launch detection threshold in meters/second
 #define SAMPLE_WINDOW 20          // Number of samples to check for rate calculation
 #define DRIFT_THRESHOLD_M 0.01    // 10mm in meters - threshold for resetting gnd_alt
-#define APOGEE_THRESHOLD_M 1.0    //10.0   // when max is this different from diff_alt, apogee happened. in M
+#define APOGEE_THRESHOLD_M 8.0    //10.0   // when max is this different from diff_alt, apogee happened. in M
 
 #define LOG_RECORDS_PER_BUF 384  // records per log buffer. 384 * 40 bytes = 15360 bytes = 30 SD 512 sectors, fit 3.8 sec at 100 Hz
 #define LOG_READ_CHUNK 64        // records read per SD read: 64 * 40 = 2560 bytes = 5 SD sectors
