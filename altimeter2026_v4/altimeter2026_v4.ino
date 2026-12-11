@@ -95,12 +95,6 @@ void setup() {
   setupSD();
   setupSensors();
 
-  brakeServo.attach(BRAKE_SERVO_PIN, 1000, 2000);
-  rocket.brakeServoPosition = rocket.BRAKE_CLOSE;
-
-  latchServo.attach(LATCH_SERVO_PIN, 1000, 2000);
-  rocket.latchServoPosition = rocket.LATCH_OPEN;
-
   //prompt to enter log transfer mode
   tft.print("Xfer..? ");
   Serial.println("Press T within 10 seconds to enter log transfer menu...");
@@ -127,6 +121,14 @@ void setup() {
     logBuf[i].state = BUF_FREE;
   }
 
+  brakeServo.attach(BRAKE_SERVO_PIN, 1000, 2000);
+  rocket.brakeServoPosition = rocket.BRAKE_CLOSE;
+  brakeServo.write(rocket.brakeServoPosition);
+
+  latchServo.attach(LATCH_SERVO_PIN, 1000, 2000);
+  rocket.latchServoPosition = rocket.LATCH_CLOSE;
+  latchServo.write(rocket.latchServoPosition);
+
   //start core0 tasks
   readSensors.enable();
   writeOutputs.enable();
@@ -151,6 +153,7 @@ const char *LOG_CSV_HEADER = "millisec,altitude_m,smaltitude_m,accelX_mpss,accel
 
 // format of CSV line
 int formatLogCSV(char *out, size_t len, const log_t &r) {
+
   return snprintf(out, len, "%lu,%.3f,%.3f,%.2f,%.2f,%.2f,%.2f,%d,%d,%d,%d,%d,%d\n",
                   (unsigned long)r.millisec, r.altitude_m, r.smaltitude_m,
                   r.accelX_mpss, r.accelY_mpss, r.accelZ_mpss, r.rate_mps,
@@ -375,6 +378,15 @@ void setupSD() {  // setup SD and read files
   tft.print("HPA:");
   tft.println(rocket.HPA);
 
+  if (SD.exists("/test.txt")) {  // ground level air pressure
+    rocket.TESTMODE = read3File(SD, "/test.txt");
+    SD.remove("/test.txt");
+  }
+  sprintf(numString, "%05d", rocket.TESTMODE);
+  writeFile(SD, "/test.txt", numString);
+  tft.print("TESTMODE:");
+  tft.println(rocket.TESTMODE);
+
   if (SD.exists("/target.txt")) {                                   // target altitude
     rocket.TARGET_ALT_M = (int)read3File(SD, "/target.txt") * 0.1;  //store in decimeters, use in M
     SD.remove("/target.txt");
@@ -554,7 +566,7 @@ void displayCB() {
   tft.setCursor(5, 0, 4);
   tft.setTextColor(TFT_BLUE, TFT_BLACK);  //blue is actually red on lcd
   //topline
-  tft.print("r");  // revision
+  tft.print("r");  // version
   tft.print(FW_VERSION);
   tft.print("#");
   tft.print(rocket.FLIGHT_NUM);
@@ -567,13 +579,20 @@ void displayCB() {
   tft.setCursor(0, 1 * PIXELPERLINE, 4);
   tft.print("h: ");
   tft.print(rocket.altitudeGroundLevel * M2FEET);
-  tft.setCursor(76, 1 * PIXELPERLINE, 4);
-  tft.print(" s");
+  tft.setCursor(86, 1 * PIXELPERLINE, 4);
+  tft.print("s");
   tft.println(round(millis() / 1000), 0);  // display without decimals
   //Max
   tft.setCursor(0, 2 * PIXELPERLINE, 4);
   tft.print("Max: ");
   tft.print((averageSeaLevelAlt.getMax() - rocket.gnd_alt) * M2FEET);
+  //LA1A2T
+  tft.setCursor(0, 3 * PIXELPERLINE, 4);
+  tft.print("La1a2t: ");
+  tft.print(rocket.launch);
+  tft.print(rocket.apogee1);
+  tft.print(rocket.apogee2);
+  tft.println(rocket.TESTMODE);
 }
 
 void menuCB() {                  // MENU
@@ -597,23 +616,24 @@ void menuCB() {                  // MENU
 
   if (lcdUpdate && (menuState < 99)) {  // refresh main menu display
     //Target
-    tft.setCursor(0, 3 * PIXELPERLINE, 4);
+    tft.setCursor(0, 4 * PIXELPERLINE, 4);
     tft.print("Target: ");
     tft.println((int)round(rocket.TARGET_ALT_M * M2FEET));
     //HPA
-    tft.setCursor(0, 4 * PIXELPERLINE, 4);
-    tft.print("HPA: ");
-    tft.println(rocket.HPA);
-    //Chute
     tft.setCursor(0, 5 * PIXELPERLINE, 4);
-    tft.print("Deploy: ");
-    tft.println(rocket.DEPLOY_DELAY);
+    tft.print("TESTMODE: ");
+    tft.println(rocket.TESTMODE);
     //Chute
     tft.setCursor(0, 6 * PIXELPERLINE, 4);
-    tft.print("LA12: ");
-    tft.print(rocket.apogee1);
-    tft.print(rocket.apogee2);
-    tft.println(rocket.launch);
+    tft.print("Deploy: ");
+    tft.println(rocket.DEPLOY_DELAY);
+    // //LA1A2T
+    // tft.setCursor(0, 6 * PIXELPERLINE, 4);
+    // tft.print("La1a2t: ");
+    // tft.print(rocket.launch);
+    // tft.print(rocket.apogee1);
+    // tft.print(rocket.apogee2);
+    // tft.println(rocket.TESTMODE);
 
     //BrakeStatus
     tft.setCursor(0, 7 * PIXELPERLINE, 4);
@@ -647,32 +667,32 @@ void menuCB() {                  // MENU
 
   if (lcdUpdate && (menuState > 99)) {  // refresh main menu display
     //Target
-    tft.setCursor(0, 3 * PIXELPERLINE, 4);
-    tft.print("Target: ");
-    tft.println((int)round(rocket.TARGET_ALT_M * M2FEET));
-    //HPA
     tft.setCursor(0, 4 * PIXELPERLINE, 4);
-    tft.print("HPA: ");
-    tft.println(rocket.HPA);
-    //Chute
+    tft.print("Target: ");
+    tft.print((int)round(rocket.TARGET_ALT_M * M2FEET));
+    //TEST
     tft.setCursor(0, 5 * PIXELPERLINE, 4);
-    tft.print("Deploy: ");
-    tft.println(rocket.DEPLOY_DELAY);
-    //BrakeEndpoints
+    tft.print("TESTMODE: ");
+    tft.print(rocket.TESTMODE);
+    //Chute
     tft.setCursor(0, 6 * PIXELPERLINE, 4);
-    tft.print("BrkMin:");
-    tft.println(rocket.BRAKE_CLOSE);
+    tft.print("Deploy: ");
+    tft.print(rocket.DEPLOY_DELAY);
+    //BrakeEndpoints
     tft.setCursor(0, 7 * PIXELPERLINE, 4);
-    tft.print("BrkMax:");
-    tft.println(rocket.BRAKE_OPEN);
-    //LatchEndpoints
+    tft.print("BrkMin:");
+    tft.print(rocket.BRAKE_CLOSE);
     tft.setCursor(0, 8 * PIXELPERLINE, 4);
-    tft.print("LtchMin:");
-    tft.println(rocket.LATCH_OPEN);
+    tft.print("BrkMax:");
+    tft.print(rocket.BRAKE_OPEN);
+    //LatchEndpoints
     tft.setCursor(0, 9 * PIXELPERLINE, 4);
-    tft.print("LtchMax:");
-    tft.println(rocket.LATCH_CLOSE);
+    tft.print("LtchMin:");
+    tft.print(rocket.LATCH_OPEN);
     tft.setCursor(0, 10 * PIXELPERLINE, 4);
+    tft.print("LtchMax:");
+    tft.print(rocket.LATCH_CLOSE);
+    tft.setCursor(0, 11 * PIXELPERLINE, 4);
     tft.print("   SAVE   ");
   }
 
@@ -798,53 +818,56 @@ void menuCB() {                  // MENU
 
     case 110:                                  // Target
       tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-      tft.setCursor(0, 3 * PIXELPERLINE, 4);
+      tft.setCursor(0, 4 * PIXELPERLINE, 4);
       tft.print("Target: ");
       tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-      tft.println((int)round(rocket.TARGET_ALT_M * M2FEET));
+      tft.print((int)round(rocket.TARGET_ALT_M * M2FEET));
       if (switchClick) menuState = menuState + 5;
       menuState = menuState + 10 * knobInc;
       break;
     case 115:
-      tft.setCursor(0, 3 * PIXELPERLINE, 4);
+      tft.setCursor(0, 4 * PIXELPERLINE, 4);
       tft.print("Target: ");
       tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-      tft.println((int)round(rocket.TARGET_ALT_M * M2FEET));
+      tft.print((int)round(rocket.TARGET_ALT_M * M2FEET));
       tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
       if (switchClick) menuState = menuState - 5;
       rocket.TARGET_ALT_M += (knobInc * FEET2M);  //increment by foot
       break;
 
-    case 120:                                  // HPA
+    case 120:                                  // TEST
       tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-      tft.setCursor(0, 4 * PIXELPERLINE, 4);
-      tft.print("HPA: ");
+      tft.setCursor(0, 5 * PIXELPERLINE, 4);
+      tft.print("TESTMODE: ");
       tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-      tft.println(rocket.HPA);
+      tft.print(rocket.TESTMODE);
       if (switchClick) menuState = menuState + 5;
       menuState = menuState + 10 * knobInc;
       break;
     case 125:
-      tft.setCursor(0, 4 * PIXELPERLINE, 4);
-      tft.print("HPA: ");
+      tft.setCursor(0, 5 * PIXELPERLINE, 4);
+      tft.print("TESTMODE: ");
       tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-      tft.println(rocket.HPA);
+      tft.print(rocket.TESTMODE);
       tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
       if (switchClick) menuState = menuState - 5;
-      rocket.HPA += knobInc;
+      rocket.TESTMODE += knobInc;
+      if (rocket.TESTMODE >= 1) rocket.TESTMODE = 1;
+      if (rocket.TESTMODE <= 0) rocket.TESTMODE = 0;
+
       break;
 
     case 130:  //deploy
-      tft.setCursor(0, 5 * PIXELPERLINE, 4);
+      tft.setCursor(0, 6 * PIXELPERLINE, 4);
       tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
       tft.print("Deploy: ");
       tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-      tft.println(rocket.DEPLOY_DELAY);
+      tft.print(rocket.DEPLOY_DELAY);
       if (switchClick) menuState = menuState + 5;
       menuState = menuState + 10 * knobInc;
       break;
     case 135:
-      tft.setCursor(0, 5 * PIXELPERLINE, 4);
+      tft.setCursor(0, 6 * PIXELPERLINE, 4);
       tft.print("Deploy: ");
       tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
       tft.println(rocket.DEPLOY_DELAY);
@@ -854,19 +877,19 @@ void menuCB() {                  // MENU
       break;
 
     case 140:  //brakeMin
-      tft.setCursor(0, 6 * PIXELPERLINE, 4);
+      tft.setCursor(0, 7 * PIXELPERLINE, 4);
       tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
       tft.print("BrkMin:");
       tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-      tft.println(rocket.BRAKE_CLOSE);
+      tft.print(rocket.BRAKE_CLOSE);
       if (switchClick) menuState = menuState + 5;
       menuState = menuState + 10 * knobInc;
       break;
     case 145:
-      tft.setCursor(0, 6 * PIXELPERLINE, 4);
+      tft.setCursor(0, 7 * PIXELPERLINE, 4);
       tft.print("BrkMin:");
       tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-      tft.println(rocket.BRAKE_CLOSE);
+      tft.print(rocket.BRAKE_CLOSE);
       tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
       if (switchClick) menuState = menuState - 5;
       rocket.BRAKE_CLOSE += 5 * knobInc;
@@ -874,19 +897,19 @@ void menuCB() {                  // MENU
       break;
 
     case 150:  //brakeMax
-      tft.setCursor(0, 7 * PIXELPERLINE, 4);
+      tft.setCursor(0, 8 * PIXELPERLINE, 4);
       tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
       tft.print("BrkMax:");
       tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-      tft.println(rocket.BRAKE_OPEN);
+      tft.print(rocket.BRAKE_OPEN);
       if (switchClick) menuState = menuState + 5;
       menuState = menuState + 10 * knobInc;
       break;
     case 155:
-      tft.setCursor(0, 7 * PIXELPERLINE, 4);
+      tft.setCursor(0, 8 * PIXELPERLINE, 4);
       tft.print("BrkMax:");
       tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-      tft.println(rocket.BRAKE_OPEN);
+      tft.print(rocket.BRAKE_OPEN);
       tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
       if (switchClick) menuState = menuState - 5;
       rocket.BRAKE_OPEN += 5 * knobInc;
@@ -894,19 +917,19 @@ void menuCB() {                  // MENU
       break;
 
     case 160:  //latchMin
-      tft.setCursor(0, 8 * PIXELPERLINE, 4);
+      tft.setCursor(0, 9 * PIXELPERLINE, 4);
       tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
       tft.print("LtchMin:");
       tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-      tft.println(rocket.LATCH_OPEN);
+      tft.print(rocket.LATCH_OPEN);
       if (switchClick) menuState = menuState + 5;
       menuState = menuState + 10 * knobInc;
       break;
     case 165:
-      tft.setCursor(0, 8 * PIXELPERLINE, 4);
+      tft.setCursor(0, 9 * PIXELPERLINE, 4);
       tft.print("LtchMin:");
       tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-      tft.println(rocket.LATCH_OPEN);
+      tft.print(rocket.LATCH_OPEN);
       tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
       if (switchClick) menuState = menuState - 5;
       rocket.LATCH_OPEN += 5 * knobInc;
@@ -914,19 +937,19 @@ void menuCB() {                  // MENU
       break;
 
     case 170:  //latchMax
-      tft.setCursor(0, 9 * PIXELPERLINE, 4);
+      tft.setCursor(0, 10 * PIXELPERLINE, 4);
       tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
       tft.print("LtchMax:");
       tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
-      tft.println(rocket.LATCH_CLOSE);
+      tft.print(rocket.LATCH_CLOSE);
       if (switchClick) menuState = menuState + 5;
       menuState = menuState + 10 * knobInc;
       break;
     case 175:
-      tft.setCursor(0, 9 * PIXELPERLINE, 4);
+      tft.setCursor(0, 10 * PIXELPERLINE, 4);
       tft.print("LtchMax:");
       tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
-      tft.println(rocket.LATCH_CLOSE);
+      tft.print(rocket.LATCH_CLOSE);
       tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
       if (switchClick) menuState = menuState - 5;
       rocket.LATCH_CLOSE += 5 * knobInc;
@@ -935,7 +958,7 @@ void menuCB() {                  // MENU
 
 
     case 180:  //Save
-      tft.setCursor(0, 10 * PIXELPERLINE, 4);
+      tft.setCursor(0, 11 * PIXELPERLINE, 4);
       tft.setTextColor(TFT_BLACK, TFT_WHITE);  //highlite
       tft.print("   SAVE   ");
       tft.setTextColor(TFT_WHITE, TFT_BLACK);  //plain
@@ -966,6 +989,10 @@ void menuCB() {                  // MENU
         sprintf(numString, "%05d", rocket.HPA);
         writeFile(SD, "/hpa.txt", numString);
 
+        if (SD.exists("/test.txt")) SD.remove("/test.txt");
+        sprintf(numString, "%05d", rocket.TESTMODE);
+        writeFile(SD, "/test.txt", numString);
+
         if (SD.exists("/DEPLOY_DELAY.txt")) SD.remove("/DEPLOY_DELAY.txt");
         sprintf(numString, "%05d", rocket.DEPLOY_DELAY);
         writeFile(SD, "/DEPLOY_DELAY.txt", numString);
@@ -993,9 +1020,14 @@ void menuCB() {                  // MENU
 
 void mainTaskCB() {
   static uint32_t lastloop = 0;
+  static float prevRate = 0;
+  static float dragForce = 0;
+  static float dragError = 0;
+  static float predictedApogee = 0;
+
   leds[0] = CRGB::Green;
 
-  rocket.smoothAlt = averageSeaLevelAlt.getAverageLast(4);
+  rocket.smoothAltGroundLevel = averageSeaLevelAlt.getAverageLast(4) - rocket.gnd_alt;
 
   rocket.deltaT = (rocket.millisec - lastloop) * 0.001;  // Convert to seconds
   lastloop = rocket.millisec;
@@ -1006,6 +1038,11 @@ void mainTaskCB() {
     float older = averageSeaLevelAlt.getAverageLast(SAMPLE_WINDOW);       // Average of all SAMPLE_WINDOW readings (0.2 sec)
     rocket.rate = (newest - older) / (5 * rocket.deltaT);                 // averages are 5 deltas apart
   }
+  rocket.deltaRate = (rocket.rate - prevRate) / rocket.deltaT;  // should equal +x acceleration
+  dragForce = rocket.deltaRate - 9.8;                           // subtract gravity
+  dragError = rocket.deltaRate - rocket.accel.acceleration.x;
+  rocket.predictedApogee = (rocket.rate * rocket.rate) / (2 * rocket.deltaRate) + rocket.altitudeGroundLevel;  // predicted apogee height above ground in M
+
 
   // test for flight states:
   // no launch
@@ -1019,6 +1056,7 @@ void mainTaskCB() {
 
     if (rocket.rate > LAUNCH_THRESHOLD_MpS) {  // moving up at > 10m/s and hasn't launched yet
       rocket.launch = true;
+      rocket.launchTime = rocket.millisec;  // record launch time
 
       if (SERIAL_DEBUG) {
         Serial.println("Launch detected!");
@@ -1034,6 +1072,22 @@ void mainTaskCB() {
 
     if (menu.isEnabled()) {
       menu.disable();
+    }
+
+    unsigned long tPlusMs = rocket.millisec - rocket.launchTime;
+
+    if (rocket.TESTMODE) {
+      if ((tPlusMs >= 1000) && (tPlusMs < 2500)) {  //50% for 1.0-2.5 sec
+        rocket.brakeServoPosition = 1565;           //50% open :50 *((rocket.BRAKE_OPEN - rocket.BRAKE_CLOSE -100) / 100)+1000;
+      }
+
+      if ((tPlusMs >= 2500) && (tPlusMs < 4000)) {  // 100% for 2.5-4.0 sec
+        rocket.brakeServoPosition = rocket.BRAKE_OPEN;
+      }
+
+      if ((tPlusMs >= 4000) && (tPlusMs < 5500)) {  // 0% for 4.0-5.5 sec
+        rocket.brakeServoPosition = rocket.BRAKE_CLOSE;
+      }
     }
 
     //method 1 average compare:
@@ -1059,7 +1113,8 @@ void mainTaskCB() {
     }
   }
 
-  if (rocket.apogee1 || rocket.apogee2) {                             // has an apogee, so open latch after deploy delay time
+  if (rocket.apogee1 || rocket.apogee2) {  // has an apogee, so open latch after deploy delay time
+    rocket.brakeServoPosition = rocket.BRAKE_CLOSE;
     if (rocket.millisec - rocket.apogeeTime > rocket.DEPLOY_DELAY) {  //deploy delay is in ms of a sec so 10000 ms = 10 s
       rocket.latchServoPosition = rocket.LATCH_OPEN;
       rocket.latch = false;
@@ -1138,7 +1193,7 @@ void logData() {
   log_t &record = buffer.rec[buffer.count];
   record.millisec = rocket.millisec;
   record.altitude_m = rocket.altitudeGroundLevel;
-  record.smaltitude_m = rocket.smoothAlt;
+  record.smaltitude_m = rocket.smoothAltGroundLevel;
   record.accelX_mpss = rocket.accel.acceleration.x;
   record.accelY_mpss = rocket.accel.acceleration.y;
   record.accelZ_mpss = rocket.accel.acceleration.z;
